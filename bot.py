@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import random
+import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
@@ -9,6 +10,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
+
+# Logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s"
+)
+logger = logging.getLogger(__name__)
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
@@ -502,7 +510,7 @@ async def draw(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"ሽልማት: {prize} ብር"
             )
         except Exception:
-            pass
+            logger.exception("Winner notification failed")
 
     await update.message.reply_text("\n".join(messages))
 
@@ -532,6 +540,7 @@ async def winners_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+# Register commands
 bot_app.add_handler(CommandHandler("start", start))
 bot_app.add_handler(CommandHandler("help", help_command))
 bot_app.add_handler(CommandHandler("games", games))
@@ -544,15 +553,31 @@ bot_app.add_handler(CommandHandler("draw", draw))
 bot_app.add_handler(CommandHandler("winners", winners_command))
 
 
+# Error handler
+async def error_handler(update, context):
+    logger.exception(
+        "BOT ERROR",
+        exc_info=context.error
+    )
+
+
+bot_app.add_error_handler(error_handler)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await bot_app.initialize()
     await bot_app.start()
+
     await bot_app.bot.set_webhook(
         url=f"{BASE_URL}/webhook",
         secret_token=WEBHOOK_SECRET
     )
+
+    logger.info("Telegram bot started and webhook configured")
+
     yield
+
     await bot_app.bot.delete_webhook()
     await bot_app.stop()
     await bot_app.shutdown()
@@ -574,10 +599,17 @@ async def webhook(request: Request):
     )
 
     if secret != WEBHOOK_SECRET:
+        logger.warning("Webhook secret mismatch")
         raise HTTPException(status_code=403, detail="Forbidden")
 
     data = await request.json()
     update = Update.de_json(data, bot_app.bot)
+
+    logger.info(
+        "Telegram update received: %s",
+        update.update_id
+    )
+
     await bot_app.process_update(update)
 
     return {"ok": True}
